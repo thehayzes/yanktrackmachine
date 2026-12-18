@@ -17,7 +17,9 @@ spotDL must also be available on `PATH` when running from source.
 build.bat
 ```
 
-The packaged application is created in `dist\yanktrackmachine`.
+The packaged application is created as `dist\yanktrackmachine.exe`. It is a
+self-contained executable and does not require keeping a separate `_internal`
+folder beside it.
 
 For tracks, Spotify and YouTube Music links are paired in line order. If no YouTube Music links are entered, spotDL performs its normal YouTube Music search. For artists and albums, enter Spotify links only; spotDL handles audio matching automatically.
 
