@@ -2,6 +2,7 @@ import os
 import sys
 import subprocess
 import threading
+import contextlib
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -20,6 +21,38 @@ def link_lines(text):
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+class SignalWriter:
+    def __init__(self, output_signal):
+        self.output_signal = output_signal
+        self.encoding = "utf-8"
+        self._buffer = ""
+        self.closed = False
+
+    def write(self, text):
+        if not text:
+            return 0
+        self._buffer += text
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            if line:
+                self.output_signal.emit(line.rstrip("\r"))
+        return len(text)
+
+    def flush(self):
+        if self._buffer:
+            self.output_signal.emit(self._buffer.rstrip("\r"))
+            self._buffer = ""
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        return 1
+
+    def writable(self):
+        return True
+
+
 class DownloadWorker(QObject):
     output = Signal(str)
     finished = Signal(bool, str)
@@ -34,12 +67,28 @@ class DownloadWorker(QObject):
                 import spotdl.console
 
                 old_argv = sys.argv
+                old_stdout = sys.stdout
+                old_stderr = sys.stderr
+                writer = SignalWriter(self.output)
                 sys.argv = self.command
                 try:
-                    spotdl.console.console_entry_point()
+                    with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
+                        spotdl.console.console_entry_point()
+                    exit_code = 0
+                except SystemExit as exc:
+                    exit_code = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+                except BaseException as exc:
+                    self.output.emit(f"{type(exc).__name__}: {exc}")
+                    exit_code = 1
                 finally:
+                    writer.flush()
                     sys.argv = old_argv
-                self.finished.emit(True, "Download command completed.")
+                    sys.stdout = old_stdout
+                    sys.stderr = old_stderr
+                if exit_code == 0:
+                    self.finished.emit(True, "Download command completed.")
+                else:
+                    self.finished.emit(False, f"spotDL exited with code {exit_code}.")
                 return
 
             process = subprocess.Popen(
