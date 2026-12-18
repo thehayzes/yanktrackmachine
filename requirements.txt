@@ -1,0 +1,3 @@
+PySide6>=6.6
+spotdl>=4.2
+pyinstaller>=6.0

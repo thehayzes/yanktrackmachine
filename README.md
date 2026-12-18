@@ -1,0 +1,24 @@
+# yanktrackmachine
+
+A small PySide6 front end for spotDL.
+
+## Run
+
+```bat
+python -m pip install -r requirements.txt
+python main.py
+```
+
+spotDL must also be available on `PATH` when running from source.
+
+## Build
+
+```bat
+build.bat
+```
+
+The packaged application is created in `dist\yanktrackmachine`.
+
+For tracks, Spotify and YouTube Music links are paired in line order. If no YouTube Music links are entered, spotDL performs its normal YouTube Music search. For artists and albums, enter Spotify links only; spotDL handles audio matching automatically.
+
+When Opus is selected, the app passes spotDL `--bitrate disable`, which skips conversion for Opus output. This is spotDL's no-conversion mode; source availability and spotDL/ffmpeg behavior still determine whether a raw source can be copied directly.
