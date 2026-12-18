@@ -196,7 +196,7 @@ class MainWindow(QWidget):
 
         os.makedirs(output, exist_ok=True)
         fmt = self.format_box.currentText()
-        command = ["spotdl", "download"]
+        command = ["spotdl"]
         if item_type == "tracks":
             if youtube:
                 queries = [f"{yt}|{sp}" for sp, yt in zip(spotify, youtube)]
@@ -221,16 +221,12 @@ class MainWindow(QWidget):
         if fmt == "opus":
             command.extend(["--bitrate", "disable"])
         command.extend(["--output", os.path.join(output, "{artists} - {title}.{output-ext}")])
+        command.append("download")
         command.extend(queries)
-
-        if getattr(sys, "frozen", False):
-            frozen_command = ["spotdl", "download"] + command[2:]
-        else:
-            frozen_command = command
 
         self.log.clear()
         self.download_button.setEnabled(False)
-        self.worker = DownloadWorker(frozen_command)
+        self.worker = DownloadWorker(command)
         self.worker.output.connect(self.log.appendPlainText)
         self.worker.finished.connect(self.download_finished)
         self.worker_thread = threading.Thread(target=self.worker.run, daemon=True)
