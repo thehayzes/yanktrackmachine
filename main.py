@@ -159,6 +159,15 @@ class MainWindow(QWidget):
         self.youtube_links.setMaximumHeight(95)
         layout.addWidget(self.youtube_links)
 
+        cookie_row = QHBoxLayout()
+        cookie_row.addWidget(QLabel("YouTube cookies:"))
+        self.cookie_file = QLineEdit()
+        cookie_row.addWidget(self.cookie_file)
+        cookie_browse = QPushButton("Browse...")
+        cookie_browse.clicked.connect(self.browse_cookies)
+        cookie_row.addWidget(cookie_browse)
+        layout.addLayout(cookie_row)
+
         output_row = QHBoxLayout()
         output_row.addWidget(QLabel("Output:"))
         self.output_path = QLineEdit()
@@ -274,6 +283,16 @@ class MainWindow(QWidget):
         if path:
             self.output_path.setText(path)
 
+    def browse_cookies(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select YouTube cookies file",
+            "",
+            "Cookies (*.txt);;All Files (*.*)",
+        )
+        if path:
+            self.cookie_file.setText(path)
+
     def start_download(self):
         spotify = link_lines(self.spotify_links.toPlainText())
         youtube = link_lines(self.youtube_links.toPlainText())
@@ -292,6 +311,10 @@ class MainWindow(QWidget):
                 "Link count mismatch",
                 "When YouTube links are provided, enter one YouTube Music link for each Spotify link.",
             )
+            return
+        cookie_file = self.cookie_file.text().strip()
+        if cookie_file and not os.path.isfile(cookie_file):
+            QMessageBox.warning(self, "Cookie file not found", "The selected YouTube cookies file does not exist.")
             return
 
         os.makedirs(output, exist_ok=True)
@@ -320,6 +343,8 @@ class MainWindow(QWidget):
         command.extend(["--format", fmt])
         if fmt == "opus":
             command.extend(["--bitrate", "disable"])
+        if cookie_file:
+            command.extend(["--cookie-file", cookie_file])
         command.extend(["--output", os.path.join(output, "{artists} - {title}.{output-ext}")])
         command.append("download")
         command.extend(queries)
