@@ -94,55 +94,21 @@ def link_lines(text):
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def powershell_quote(value):
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def build_powershell_script(command):
-    if getattr(sys, "frozen", False):
-        executable = sys.executable
-        arguments = ["--spotdl-worker", *command[1:]]
-    else:
-        executable = sys.executable
-        arguments = [str(Path(__file__).resolve()), "--spotdl-worker", *command[1:]]
-
-    argument_list = ", ".join(powershell_quote(argument) for argument in arguments)
-    script = (
-        "$ErrorActionPreference = 'Continue'\n"
-        f"$arguments = @({argument_list})\n"
-        f"& {powershell_quote(executable)} @arguments\n"
-        "exit $LASTEXITCODE\n"
-    )
-    script_file = tempfile.NamedTemporaryFile(
-        mode="wb",
-        prefix="yanktrackmachine-",
-        suffix=".ps1",
-        delete=False,
-    )
-    script_file.write(script.encode("utf-8-sig"))
-    script_file.close()
-    return script_file.name
-
-
 class DownloadWorker(QObject):
     output = Signal(str)
     finished = Signal(bool, str)
 
-    def __init__(self, script_path):
+    def __init__(self, command):
         super().__init__()
-        self.script_path = script_path
+        self.command = command
 
     def run(self):
         try:
+            command = self.command
+            if getattr(sys, "frozen", False):
+                command = [sys.executable, "--spotdl-worker", *self.command[1:]]
             process = subprocess.Popen(
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    self.script_path,
-                ],
+                command,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -160,11 +126,6 @@ class DownloadWorker(QObject):
                 self.finished.emit(False, f"spotDL exited with code {code}.")
         except Exception as exc:
             self.finished.emit(False, str(exc))
-        finally:
-            try:
-                os.remove(self.script_path)
-            except OSError:
-                pass
 
 
 class MainWindow(QWidget):
@@ -388,11 +349,9 @@ class MainWindow(QWidget):
         command.append("download")
         command.extend(queries)
 
-        script_path = build_powershell_script(command)
         self.log.clear()
-        self.log.appendPlainText(f"PowerShell: {script_path}")
         self.download_button.setEnabled(False)
-        self.worker = DownloadWorker(script_path)
+        self.worker = DownloadWorker(command)
         self.worker.output.connect(self.log.appendPlainText)
         self.worker.finished.connect(self.download_finished)
         self.worker_thread = threading.Thread(target=self.worker.run, daemon=True)
