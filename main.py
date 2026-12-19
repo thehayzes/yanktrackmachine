@@ -2,9 +2,15 @@ import os
 import sys
 import subprocess
 import threading
+import json
+import time
+import urllib.request
+import urllib.error
+import tempfile
+import re
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, QTimer
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QComboBox, QTextEdit, QLineEdit, QPushButton,
@@ -14,6 +20,74 @@ from PySide6.QtWidgets import (
 
 FORMATS = ["mp3", "opus", "flac", "ogg", "m4a", "wav"]
 ITEM_TYPES = ["tracks", "artists", "albums"]
+APP_VERSION = "1.0.0"
+GITHUB_RELEASES_URL = "https://api.github.com/repos/thehayzes/yanktrackmachine/releases/latest"
+
+
+def version_tuple(version):
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+class UpdateCheckWorker(QObject):
+    result = Signal(bool, str, str)
+
+    def run(self):
+        try:
+            request = urllib.request.Request(
+                GITHUB_RELEASES_URL,
+                headers={"User-Agent": "yanktrackmachine"},
+            )
+            with urllib.request.urlopen(request, timeout=15) as response:
+                release = json.loads(response.read().decode("utf-8"))
+            tag = str(release.get("tag_name") or "")
+            asset_url = ""
+            for asset in release.get("assets") or []:
+                if str(asset.get("name", "")).lower() == "yanktrackmachine.exe":
+                    asset_url = str(asset.get("browser_download_url") or "")
+                    break
+            available = bool(asset_url and version_tuple(tag) > version_tuple(APP_VERSION))
+            self.result.emit(available, tag, asset_url)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            self.result.emit(False, "", f"Update check failed: {exc}")
+
+
+class UpdateDownloadWorker(QObject):
+    finished = Signal(bool, str)
+
+    def __init__(self, url):
+        super().__init__()
+        self.url = url
+
+    def run(self):
+        temp_path = ""
+        try:
+            exe_dir = Path(sys.executable).parent
+            with tempfile.NamedTemporaryFile(
+                dir=str(exe_dir),
+                prefix="yanktrackmachine-update-",
+                suffix=".exe",
+                delete=False,
+            ) as temp_file:
+                temp_path = temp_file.name
+            request = urllib.request.Request(
+                self.url,
+                headers={"User-Agent": "yanktrackmachine"},
+            )
+            with urllib.request.urlopen(request, timeout=60) as response:
+                with open(temp_path, "wb") as output:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+            self.finished.emit(True, temp_path)
+        except Exception as exc:
+            if temp_path:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            self.finished.emit(False, str(exc))
 
 
 def link_lines(text):
@@ -106,6 +180,90 @@ class MainWindow(QWidget):
 
         self.item_type.currentTextChanged.connect(self.update_track_controls)
         self.update_track_controls(self.item_type.currentText())
+        if getattr(sys, "frozen", False):
+            QTimer.singleShot(1000, self.check_for_updates)
+
+    def check_for_updates(self, force=False):
+        if not getattr(sys, "frozen", False):
+            return
+        check_file = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "yanktrackmachine" / "update-check.json"
+        if not force:
+            try:
+                state = json.loads(check_file.read_text(encoding="utf-8"))
+                if time.time() - float(state.get("checked_at", 0)) < 24 * 60 * 60:
+                    return
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+        self.update_check_worker = UpdateCheckWorker()
+        self.update_check_worker.result.connect(
+            lambda available, tag, url: self.update_check_finished(
+                available, tag, url, check_file
+            )
+        )
+        threading.Thread(target=self.update_check_worker.run, daemon=True).start()
+
+    def update_check_finished(self, available, tag, url, check_file):
+        try:
+            check_file.parent.mkdir(parents=True, exist_ok=True)
+            check_file.write_text(
+                json.dumps({"checked_at": time.time()}),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+        if available:
+            answer = QMessageBox.question(
+                self,
+                "Update available",
+                f"yanktrackmachine {tag} is available. Download and install it now?",
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.download_update(url)
+        elif tag:
+            self.log.appendPlainText(f"yanktrackmachine is up to date ({APP_VERSION}).")
+
+    def download_update(self, url):
+        self.download_button.setEnabled(False)
+        self.log.appendPlainText("Downloading yanktrackmachine update...")
+        self.update_download_worker = UpdateDownloadWorker(url)
+        self.update_download_worker.finished.connect(self.update_download_finished)
+        threading.Thread(target=self.update_download_worker.run, daemon=True).start()
+
+    def update_download_finished(self, success, result):
+        self.download_button.setEnabled(True)
+        if not success:
+            QMessageBox.critical(self, "Update failed", result)
+            return
+        answer = QMessageBox.question(
+            self,
+            "Install update",
+            "The update downloaded. Close yanktrackmachine and install it now?",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.install_update(result)
+
+    def install_update(self, downloaded_path):
+        exe = str(Path(sys.executable).resolve())
+        temp = str(Path(downloaded_path).resolve())
+        script = str(Path(temp).with_name("yanktrackmachine-update.cmd"))
+        backup = exe + ".old"
+        script_content = (
+            "@echo off\r\n"
+            "timeout /t 2 /nobreak >nul\r\n"
+            f'move /y "{exe}" "{backup}" >nul\r\n'
+            f'move /y "{temp}" "{exe}" >nul\r\n'
+            "if errorlevel 1 (\r\n"
+            f'  move /y "{backup}" "{exe}" >nul\r\n'
+            "  exit /b 1\r\n"
+            ")\r\n"
+            f'start "" "{exe}"\r\n'
+            f'del "{backup}" >nul 2>&1\r\n'
+            f'del "{script}" >nul 2>&1\r\n'
+        )
+        Path(script).write_text(script_content, encoding="ascii")
+        subprocess.Popen(["cmd.exe", "/d", "/c", script], shell=False)
+        QApplication.quit()
 
     def update_track_controls(self, item_type):
         tracks = item_type == "tracks"
